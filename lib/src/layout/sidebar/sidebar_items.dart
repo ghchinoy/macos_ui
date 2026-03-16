@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart' show Material, ReorderableListView, ReorderableDragStartListener;
 import 'package:macos_ui/macos_ui.dart';
 import 'package:macos_ui/src/library.dart';
 
@@ -52,6 +53,7 @@ class SidebarItems extends StatelessWidget {
     this.unselectedColor,
     this.shape,
     this.cursor = SystemMouseCursors.basic,
+    this.onReorderItem,
   }) : assert(currentIndex >= 0);
 
   /// The [SidebarItem]s used by the sidebar. If no items are provided,
@@ -95,6 +97,13 @@ class SidebarItems extends StatelessWidget {
   /// Defaults to [SystemMouseCursors.basic].
   final MouseCursor? cursor;
 
+  /// A callback used by [ReorderableListView] to report that a list item has
+  /// been dragged to a new location in the list.
+  ///
+  /// If null, the items will be rendered in a standard [ListView] and will
+  /// not be reorderable.
+  final void Function(int oldIndex, int newIndex)? onReorderItem;
+
   /// The user’s selected system accent color.
   AccentColor _getAccentColor(BuildContext context) =>
       MacosTheme.of(context).accentColor ?? AccentColor.blue;
@@ -122,6 +131,23 @@ class SidebarItems extends StatelessWidget {
     return result;
   }
 
+  Widget _buildProxyDecorator(
+    BuildContext context,
+    Widget child,
+    int index,
+    Animation<double> animation,
+  ) {
+    return Material(
+      color: MacosDynamicColor.resolve(
+        MacosColors.windowBackgroundColor,
+        context,
+      ).withValues(alpha: 0.95),
+      elevation: 4.0,
+      borderRadius: const BorderRadius.all(Radius.circular(6.0)),
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
@@ -136,53 +162,85 @@ class SidebarItems extends StatelessWidget {
           return StreamBuilder<bool>(
             stream: WindowMainStateListener.instance.onChanged,
             builder: (context, _) {
-              return _SidebarItemsConfiguration(
-                selectedColor: selectedColor ?? _getColor(context),
-                unselectedColor: unselectedColor ?? MacosColors.transparent,
-                shape: shape ?? _defaultShape,
-                itemSize: itemSize,
-                child: ListView(
+              final children = List.generate(items.length, (index) {
+                final item = items[index];
+                // Using the item object itself or its label as a key
+                final key = ValueKey(item.hashCode ^ index);
+
+                Widget childWidget;
+                if (item.section == true && item.disclosureItems != null) {
+                  childWidget = _DisclosureSidebarHeaderItem(
+                    item: item,
+                    selectedItem: _allItems[currentIndex],
+                    onChanged: (item) {
+                      onChanged(_allItems.indexOf(item));
+                    },
+                  );
+                } else if (item.section == true) {
+                  childWidget = _SidebarHeaderItem(item: item);
+                } else if (item.disclosureItems != null) {
+                  childWidget = MouseRegion(
+                    cursor: cursor!,
+                    child: _DisclosureSidebarItem(
+                      item: item,
+                      selectedItem: _allItems[currentIndex],
+                      onChanged: (item) {
+                        onChanged(_allItems.indexOf(item));
+                      },
+                    ),
+                  );
+                } else {
+                  childWidget = MouseRegion(
+                    cursor: cursor!,
+                    child: _SidebarItem(
+                      item: item,
+                      selected: _allItems[currentIndex] == item,
+                      onClick: () => onChanged(_allItems.indexOf(item)),
+                    ),
+                  );
+                }
+
+                if (onReorderItem != null) {
+                  return ReorderableDragStartListener(
+                    key: key,
+                    index: index,
+                    child: childWidget,
+                  );
+                }
+
+                return KeyedSubtree(key: key, child: childWidget);
+              });
+
+              Widget listView;
+              if (onReorderItem != null) {
+                listView = ReorderableListView(
+                  scrollController: scrollController,
+                  onReorderItem: onReorderItem,
+                  buildDefaultDragHandles: false,
+                  proxyDecorator: (child, index, animation) =>
+                      _buildProxyDecorator(context, child, index, animation),
+                  padding: EdgeInsets.all(
+                    10.0 - theme.visualDensity.horizontal,
+                  ),
+                  children: children,
+                );
+              } else {
+                listView = ListView(
                   controller: scrollController,
                   physics: const ClampingScrollPhysics(),
                   padding: EdgeInsets.all(
                     10.0 - theme.visualDensity.horizontal,
                   ),
-                  children: List.generate(items.length, (index) {
-                    final item = items[index];
-                    if (item.section == true && item.disclosureItems != null) {
-                      return _DisclosureSidebarHeaderItem(
-                        item: item,
-                        selectedItem: _allItems[currentIndex],
-                        onChanged: (item) {
-                          onChanged(_allItems.indexOf(item));
-                        },
-                      );
-                    }
-                    if (item.section == true) {
-                      return _SidebarHeaderItem(item: item);
-                    }
-                    if (item.disclosureItems != null) {
-                      return MouseRegion(
-                        cursor: cursor!,
-                        child: _DisclosureSidebarItem(
-                          item: item,
-                          selectedItem: _allItems[currentIndex],
-                          onChanged: (item) {
-                            onChanged(_allItems.indexOf(item));
-                          },
-                        ),
-                      );
-                    }
-                    return MouseRegion(
-                      cursor: cursor!,
-                      child: _SidebarItem(
-                        item: item,
-                        selected: _allItems[currentIndex] == item,
-                        onClick: () => onChanged(_allItems.indexOf(item)),
-                      ),
-                    );
-                  }),
-                ),
+                  children: children,
+                );
+              }
+
+              return _SidebarItemsConfiguration(
+                selectedColor: selectedColor ?? _getColor(context),
+                unselectedColor: unselectedColor ?? MacosColors.transparent,
+                shape: shape ?? _defaultShape,
+                itemSize: itemSize,
+                child: listView,
               );
             },
           );
@@ -397,7 +455,7 @@ class _SidebarItem extends StatelessWidget {
 
     final double spacing = 10.0 + theme.visualDensity.horizontal;
     final itemSize = _SidebarItemsConfiguration.of(context).itemSize;
-    
+
     TextStyle? labelStyle;
     switch (itemSize) {
       case SidebarItemSize.small:
